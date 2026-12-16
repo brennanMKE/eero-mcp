@@ -176,3 +176,19 @@ func TestRetry(t *testing.T) {
 		t.Fatalf("gives up after the last delay: calls=%d", calls)
 	}
 }
+
+func TestProfileMembers(t *testing.T) {
+	var ps []eero.Profile
+	if err := json.Unmarshal([]byte(`[{"url":"/2.2/networks/1/profiles/2","name":"IoT","device_count":1,
+		"devices":[{"mac":"aa:aa:aa:aa:aa:aa","nickname":"Plug","connected":true}]}]`), &ps); err != nil {
+		t.Fatal(err)
+	}
+	p := ps[0]
+	prof := Profile{Name: p.Name}
+	for _, d := range p.Devices {
+		prof.Devices = append(prof.Devices, ProfileMember{Name: deviceName(d), MAC: d.MAC, Connected: d.Connected})
+	}
+	if len(prof.Devices) != 1 || prof.Devices[0].Name != "Plug" || !prof.Devices[0].Connected {
+		t.Fatalf("members: %+v", prof.Devices)
+	}
+}

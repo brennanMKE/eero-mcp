@@ -49,6 +49,28 @@ eero's cloud API sometimes answers with a temporary error (such as HTTP 504). Re
 are retried up to three times. Write calls are not retried. The account's network list is reused
 for 5 minutes.
 
+## Prometheus exporter
+
+```sh
+bin/eero-mcp exporter --listen :9877 --network Winterfell --interval 5m
+```
+
+It polls eero every `--interval` (at least 1m) and serves `/metrics` from the last poll, so a
+scrape never reaches eero. It reuses the Keychain session from `login`. Run it as a LaunchAgent
+in the logged-in user's session, because a LaunchDaemon can't read the login keychain.
+`--listen` defaults to `127.0.0.1:9877`.
+
+| Metric | Labels |
+|---|---|
+| `eero_internet_up`, `eero_network_up`, `eero_nodes` | `network` |
+| `eero_speedtest_down_mbps`, `eero_speedtest_up_mbps`, `eero_speedtest_timestamp_seconds` | `network` |
+| `eero_node_up` | `network`, `location`, `model`, `gateway` |
+| `eero_clients` (connected devices) | `network`, `eero`, `band`, `connection_type` |
+| `eero_device_signal_dbm` (connected wifi devices) | `network`, `name`, `mac`, `eero`, `band` |
+| `eero_scrape_success`, `eero_scrape_duration_seconds`, `eero_last_success_timestamp_seconds` | none |
+
+If a poll fails, the last good series stay and `eero_scrape_success` drops to 0.
+
 ## Register
 
 Claude Code:
@@ -71,8 +93,31 @@ Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.j
 
 | Tool | Kind |
 |---|---|
-| `list_networks`, `network_status`, `list_eeros`, `list_devices`, `list_profiles` | read-only |
-| `pause_profile`, `unpause_profile`, `reboot_network` | write; dry-run unless `confirm: true` |
+| `list_networks`, `network_status`, `list_eeros`, `list_devices`, `list_profiles`, `list_reservations` | read-only |
+| `pause_profile`, `unpause_profile`, `reboot_network`, `add_reservation`, `remove_reservation`, `create_profile`, `rename_profile`, `delete_profile`, `set_device_profile` | write; dry-run unless `confirm: true` |
+
+- `list_devices` includes signal (dBm and bars), band and rx/tx bitrate for devices on wifi now.
+- `list_profiles` includes each profile's member devices. A member that isn't in the network's
+  device list is flagged `not_in_device_list`, for example an old private Wi-Fi address.
+- `list_reservations` lists DHCP reservations (description, IP, MAC), sorted by IP. Each one
+  shows the matching device's name and whether it's connected now.
+- `add_reservation` (`ip`, `mac`, `description`) refuses if the IP or the MAC is already
+  reserved, and names that reservation. `remove_reservation` takes an IP, MAC or description
+  that must match exactly one reservation. After a confirmed change, both re-read the list
+  and report what eero actually shows, rather than trusting the HTTP status.
+
+- Profile tools:
+  - `create_profile` creates an empty profile and refuses a name that's already in use.
+  - `rename_profile` renames one; its devices stay in it.
+  - `set_device_profile` moves a batch of devices into a profile, or to `Unassigned`, which takes
+    them out of every profile. Each device is given as a MAC or an exact name.
+  - `delete_profile` first moves its devices to `move_to`, which is required if any of them is
+    connected, then deletes the profile once it's empty.
+
+  A name that matches more than one device or profile is refused, and the candidates are
+  listed. eero's built-in `Unassigned` profile (`default: true`) is never renamed or deleted.
+  After every confirmed change, the tool re-reads the profiles and reports each device's
+  result.
 
 `reboot_network` reboots **every** eero and drops the network for a few minutes.
 
@@ -101,4 +146,25 @@ Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.j
   in MHz (or `interface.frequency`), `rx_bitrate` from `connectivity.rx_bitrate`, `tx_bitrate` from
   `tx_rate_info.rate_bps`, and `signal_bars` from `connectivity.score_bars`. A field the API leaves
   empty is omitted.
+- **Reservations** are not in eero-go. `list_reservations` reads `GET {network}/reservations`
+  directly, which returns `[{url, description, ip, mac, device}]`. Create
+  (`POST {network}/reservations` with JSON `{ip, mac, description}`) and delete
+  (`DELETE {reservation url}`) were learned from the open-source clients eero-api and
+  Dashboard_EERO-HA, and have been confirmed against the live API. Write calls are never
+  retried.
+- **Profiles** are read and written directly, because eero-go drops the `default` flag and
+  member URLs, and can't change profiles:
+  - create: `POST {network}/profiles {"name"}`
+  - rename: `PUT {profile} {"name"}`
+  - delete: `DELETE {profile}`
+  - members: `PUT {profile} {"devices": [{"url"}...]}`
+
+  All four were confirmed against the live API while a network was reorganised into six
+  profiles. Writing `devices` **replaces the whole member list**, so the tools always send every
+  member to keep, including stale members missing from the device list. Moving a device first takes
+  it out of its old profile, then adds it to the new one. Profiles are emptied before they're
+  deleted.
+
+  eero's `Unassigned` profile holds the devices that aren't in any other profile. eero includes
+  it in the profile list on some reads and leaves it out on others.
 - **Device name:** nickname, then display name, then hostname, then model name, then the MAC.

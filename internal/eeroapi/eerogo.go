@@ -174,22 +174,6 @@ func (c *client) ListDevices(ctx context.Context, networkURL string) ([]Device, 
 	return out, nil
 }
 
-func (c *client) ListProfiles(ctx context.Context, networkURL string) ([]Profile, error) {
-	ps, err := retry(ctx, func() ([]eero.Profile, error) { return c.c.Profile.List(ctx, networkURL) })
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	out := make([]Profile, 0, len(ps))
-	for _, p := range ps {
-		count := p.DeviceCount
-		if count == 0 {
-			count = len(p.Devices)
-		}
-		out = append(out, Profile{Name: p.Name, URL: p.URL, Paused: p.Paused, DeviceCount: count})
-	}
-	return out, nil
-}
-
 func (c *client) PauseProfile(ctx context.Context, profileURL string) error {
 	return mapErr(c.c.Profile.Pause(ctx, profileURL))
 }
@@ -272,6 +256,7 @@ func eeroNode(n eero.EeroNode) Eero {
 
 func device(d eero.Device) Device {
 	out := Device{
+		URL:            d.URL,
 		Name:           deviceName(d),
 		Manufacturer:   str(d.Manufacturer),
 		MAC:            d.MAC,

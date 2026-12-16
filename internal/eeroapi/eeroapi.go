@@ -20,11 +20,20 @@ type Client interface {
 	ListEeros(ctx context.Context, networkURL string) ([]Eero, error)
 	ListDevices(ctx context.Context, networkURL string) ([]Device, error)
 	ListProfiles(ctx context.Context, networkURL string) ([]Profile, error)
+	ListReservations(ctx context.Context, networkURL string) ([]Reservation, error)
 
 	PauseProfile(ctx context.Context, profileURL string) error
 	UnpauseProfile(ctx context.Context, profileURL string) error
 	// RebootNetwork reboots every eero on the network.
 	RebootNetwork(ctx context.Context, networkURL string) error
+	CreateReservation(ctx context.Context, networkURL string, r Reservation) error
+	DeleteReservation(ctx context.Context, reservationURL string) error
+
+	CreateProfile(ctx context.Context, networkURL, name string) error
+	RenameProfile(ctx context.Context, profileURL, name string) error
+	DeleteProfile(ctx context.Context, profileURL string) error
+	// SetProfileDevices REPLACES the profile's member list with deviceURLs.
+	SetProfileDevices(ctx context.Context, profileURL string, deviceURLs []string) error
 }
 
 type Network struct {
@@ -62,6 +71,7 @@ type Eero struct {
 }
 
 type Device struct {
+	URL            string `json:"-"` // API URL, used to set its profile
 	Name           string `json:"name"`
 	Manufacturer   string `json:"manufacturer,omitempty"`
 	MAC            string `json:"mac"`
@@ -80,8 +90,33 @@ type Device struct {
 }
 
 type Profile struct {
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Paused      bool   `json:"paused"`
-	DeviceCount int    `json:"device_count"`
+	Name        string          `json:"name"`
+	URL         string          `json:"url"`
+	Paused      bool            `json:"paused"`
+	Default     bool            `json:"default,omitempty"` // eero's built-in "Unassigned" profile
+	DeviceCount int             `json:"device_count"`
+	Devices     []ProfileMember `json:"devices,omitempty"`
+}
+
+// ProfileMember is a device as the profile itself lists it.
+type ProfileMember struct {
+	URL       string `json:"-"` // device API URL
+	Name      string `json:"name"`
+	MAC       string `json:"mac"`
+	Connected bool   `json:"connected"`
+	// NotInDeviceList is set when the network's device list has no device with
+	// this MAC. Filled in by the list_profiles tool, not by the API.
+	NotInDeviceList bool `json:"not_in_device_list,omitempty"`
+}
+
+// Reservation is a DHCP reservation: a fixed LAN IP for a MAC address.
+type Reservation struct {
+	URL         string `json:"-"` // API URL, used to delete it
+	Description string `json:"description,omitempty"`
+	IP          string `json:"ip"`
+	MAC         string `json:"mac"`
+	// Device and Connected come from the device list, matched by MAC. Filled in
+	// by the list_reservations tool, not by the API.
+	Device    string `json:"device,omitempty"`
+	Connected *bool  `json:"connected,omitempty"`
 }

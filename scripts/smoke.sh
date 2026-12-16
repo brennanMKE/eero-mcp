@@ -12,7 +12,7 @@ import json, subprocess, sys, threading
 
 network = sys.argv[1]
 TIMEOUT = 60  # seconds for each round of calls
-READ_ONLY = ["network_status", "list_eeros", "list_devices", "list_profiles"]
+READ_ONLY = ["network_status", "list_eeros", "list_devices", "list_profiles", "list_reservations"]
 
 proc = subprocess.Popen(["bin/eero-mcp", "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 replies, cond = {}, threading.Condition()

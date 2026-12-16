@@ -3,13 +3,19 @@
 //	eero-mcp login    prompt for email/phone and the code, save the token to Keychain
 //	eero-mcp serve    run the MCP server over stdio (default)
 //	eero-mcp logout   delete the saved token
+//	eero-mcp exporter [--listen addr] [--network name] [--interval 5m]
+//	                  serve Prometheus metrics, polling eero on the interval
 package main
 
 import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +28,7 @@ import (
 
 	"github.com/brennanMKE/eero-mcp/internal/auth"
 	"github.com/brennanMKE/eero-mcp/internal/eeroapi"
+	"github.com/brennanMKE/eero-mcp/internal/exporter"
 	"github.com/brennanMKE/eero-mcp/internal/tools"
 )
 
@@ -44,6 +51,8 @@ func main() {
 		err = login(ctx)
 	case "logout":
 		err = logout()
+	case "exporter":
+		err = runExporter(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -59,7 +68,12 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: eero-mcp [serve|login|logout]")
+	fmt.Fprintln(os.Stderr, `usage: eero-mcp [serve|login|logout|exporter]
+
+  serve      run the MCP server over stdio (default)
+  login      sign in to eero and save the session in Keychain
+  logout     remove the saved session
+  exporter   serve Prometheus metrics; eero-mcp exporter -h for flags`)
 }
 
 // serve registers the tools on an MCP server using the stdio transport. The token
@@ -69,6 +83,40 @@ func serve(ctx context.Context) error {
 	s := mcp.NewServer(&mcp.Implementation{Name: "eero-mcp", Version: version}, nil)
 	tools.Register(s, keychainClient())
 	return s.Run(ctx, &mcp.StdioTransport{})
+}
+
+// runExporter polls eero and serves Prometheus metrics until ctx ends.
+func runExporter(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("exporter", flag.ContinueOnError)
+	listen := fs.String("listen", "127.0.0.1:9877", "address to serve /metrics on; use :9877 to accept scrapes from other hosts")
+	network := fs.String("network", "", "network name or URL (needed when the account has several)")
+	interval := fs.Duration("interval", 5*time.Minute, "how often to poll eero (at least 1m)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *interval < time.Minute {
+		return errors.New("exporter: --interval must be at least 1m, to go easy on eero's API")
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	e := &exporter.Exporter{Client: keychainClient(), Network: *network, Interval: *interval, Log: log}
+
+	srv := &http.Server{Addr: *listen, Handler: e, ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return fmt.Errorf("exporter: %w", err)
+	}
+	go e.Run(ctx)
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	log.Info("eero exporter listening", "addr", ln.Addr().String(), "network", *network, "interval", interval.String())
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("exporter: %w", err)
+	}
+	return nil
 }
 
 // keychainClient returns a ClientFunc that reuses one client while the saved
